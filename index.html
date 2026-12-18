@@ -68,22 +68,6 @@
       box-shadow: 0 2px 8px rgba(0, 0, 0, 0.03);
     }
 
-    .api-bar {
-      display: flex;
-      gap: 0.5rem;
-      align-items: center;
-      flex-wrap: wrap;
-    }
-
-    .api-bar input {
-      flex: 1;
-      min-width: 180px;
-      padding: 0.6rem 0.75rem;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      font-size: 0.9rem;
-    }
-
     .upload-box {
       border: 2px dashed #fdba74;
       background: #fff7ed;
@@ -276,22 +260,12 @@
   </header>
 
   <div class="container">
-    <!-- API Key Setup -->
-    <div class="card">
-      <div style="font-size: 0.85rem; font-weight: 700; margin-bottom: 0.4rem;">Gemini API Key (saved privately on this device)</div>
-      <div class="api-bar">
-        <input type="password" id="apiKeyInput" placeholder="Paste your Gemini API key here..." />
-        <button class="btn btn-secondary" onclick="saveKey()">Save Key</button>
-      </div>
-      <div id="keyStatus" class="status" style="margin-top: 0.4rem;"></div>
-    </div>
-
     <!-- Photo Upload & AI Scan -->
     <div class="card">
       <div id="uploadPrompt" class="upload-box" onclick="document.getElementById('fileInput').click()">
         <div style="font-size: 2rem; margin-bottom: 0.25rem;">📸</div>
         <div style="font-weight: 700;">Tap to take or upload a fridge photo</div>
-        <div style="font-size: 0.85rem; color: var(--muted);">Gemini AI will scan your photo and find recipes</div>
+        <div style="font-size: 0.85rem; color: var(--muted);">AI will scan your photo and find recipes — no API key needed</div>
         <input type="file" id="fileInput" accept="image/*" />
       </div>
 
@@ -337,13 +311,11 @@
   </div>
 
   <script>
-    const MODEL = "gemini-4-hydrogen";
+    const WORKER_URL = "https://fridgelens-api.a-mingi-perrin.workers.dev";
     let selectedFile = null;
     let ingredients = [];
     let currentRecipes = [];
 
-    const apiKeyInput = document.getElementById("apiKeyInput");
-    const keyStatus = document.getElementById("keyStatus");
     const fileInput = document.getElementById("fileInput");
     const uploadPrompt = document.getElementById("uploadPrompt");
     const previewWrapper = document.getElementById("previewWrapper");
@@ -356,32 +328,6 @@
     const recipesList = document.getElementById("recipesList");
     const recipeBtn = document.getElementById("recipeBtn");
     const recipeStatus = document.getElementById("recipeStatus");
-
-    // Load saved API key on startup
-    const savedKey = localStorage.getItem("fridgelens_api_key");
-    if (savedKey) {
-      apiKeyInput.value = savedKey;
-      keyStatus.textContent = "API key loaded from device.";
-    }
-
-    function saveKey() {
-      const key = apiKeyInput.value.trim();
-      if (!key) {
-        keyStatus.textContent = "Please paste a valid API key first.";
-        return;
-      }
-      localStorage.setItem("fridgelens_api_key", key);
-      keyStatus.textContent = "API key saved!";
-    }
-
-    function getApiKey() {
-      const key = apiKeyInput.value.trim() || localStorage.getItem("fridgelens_api_key") || "";
-      if (!key) {
-        alert("Please paste and save your Gemini API key at the top first.");
-        return null;
-      }
-      return key;
-    }
 
     fileInput.addEventListener("change", (e) => {
       const file = e.target.files[0];
@@ -406,33 +352,33 @@
       });
     }
 
+    async function callGeminiProxy(payload) {
+      const res = await fetch(WORKER_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error?.message || "Worker request failed");
+      return data;
+    }
+
     async function scanFridgeWithAI() {
-      const apiKey = getApiKey();
-      if (!apiKey || !selectedFile) return;
+      if (!selectedFile) return;
 
       scanBtn.disabled = true;
-      scanStatus.textContent = "Scanning fridge with Gemini AI...";
+      scanStatus.textContent = "Scanning fridge with AI...";
 
       try {
         const base64Data = await fileToBase64(selectedFile);
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              contents: [{
-                parts: [
-                  { text: "List all visible food ingredients in this fridge or pantry photo. Return ONLY a comma-separated list of simple ingredient names (e.g., eggs, milk, spinach, tomatoes). No extra text." },
-                  { inline_data: { mime_type: selectedFile.type || "image/jpeg", data: base64Data } }
-                ]
-              }]
-            })
-          }
-        );
-
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error?.message || "API request failed");
+        const data = await callGeminiProxy({
+          contents: [{
+            parts: [
+              { text: "List all visible food ingredients in this fridge or pantry photo. Return ONLY a comma-separated list of simple ingredient names (e.g., eggs, milk, spinach, tomatoes). No extra text." },
+              { inline_data: { mime_type: selectedFile.type || "image/jpeg", data: base64Data } }
+            ]
+          }]
+        });
 
         const text = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
         ingredients = [...new Set(text.split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
@@ -474,15 +420,13 @@
     }
 
     async function generateRecipesWithAI() {
-      const apiKey = getApiKey();
-      if (!apiKey) return;
       if (ingredients.length === 0) {
         recipeStatus.textContent = "Add at least one ingredient first.";
         return;
       }
 
       recipeBtn.disabled = true;
-      recipeStatus.textContent = "Creating recipes with Gemini AI...";
+      recipeStatus.textContent = "Creating recipes...";
 
       try {
         const prompt = `Using these ingredients: ${ingredients.join(", ")}, suggest 3 realistic, tasty recipes. Return ONLY valid JSON (no markdown backticks) as an array of objects with this exact shape:
@@ -497,20 +441,10 @@
   }
 ]`;
 
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              contents: [{ parts: [{ text: prompt }] }],
-              generationConfig: { responseMimeType: "application/json" }
-            })
-          }
-        );
-
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error?.message || "API request failed");
+        const data = await callGeminiProxy({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { responseMimeType: "application/json" }
+        });
 
         const raw = data.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
         currentRecipes = JSON.parse(raw);
